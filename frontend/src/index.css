@@ -1,0 +1,36 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Inter', system-ui, sans-serif;
+  }
+  body {
+    @apply bg-slate-950 text-white antialiased;
+    overflow-x: hidden;
+  }
+}
+
+@layer components {
+  .glass {
+    @apply bg-white/10 backdrop-blur-xl border border-white/20 rounded-2xl;
+  }
+  .glass-strong {
+    @apply bg-white/15 backdrop-blur-2xl border border-white/25 rounded-2xl;
+  }
+  .btn-glass {
+    @apply bg-white/20 hover:bg-white/30 active:bg-white/10 backdrop-blur-md 
+           border border-white/30 rounded-xl px-6 py-3 font-semibold 
+           transition-all duration-200 hover:scale-105 active:scale-95;
+  }
+  .btn-primary {
+    @apply bg-teal-500/80 hover:bg-teal-400/80 active:bg-teal-600/80 
+           backdrop-blur-md border border-teal-400/50 rounded-xl px-6 py-3 
+           font-semibold transition-all duration-200 hover:scale-105 active:scale-95
+           shadow-lg shadow-teal-500/20;
+  }
+  .text-glow {
+    text-shadow: 0 0 30px rgba(255,255,255,0.3);
+  }
+}
