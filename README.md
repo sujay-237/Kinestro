@@ -73,6 +73,7 @@ cp .env.example .env
 Edit `.env`
 
 
+> **Note**: The `@` in your password has been URL-encoded to `%40` so the MongoDB driver parses the connection string correctly.
 
 ### 3. Backend Setup
 
@@ -120,13 +121,102 @@ The frontend will start on `http://localhost:3000`.
 - **Receptionist View**: http://localhost:3000/receptionist
 - **Doctor Widget**: Appears as a floating button on any page. Press `Ctrl+Shift+K` to toggle, `Ctrl+Shift+Space` to call next.
 
-## MongoDB Setup
+## MongoDB Setup (MongoDB Atlas)
 
-The app will auto-create the `kinestro` database with collections on first use:
-- `patients` — patient records
-- `daily_stats` — daily analytics
-- `settings` — token counter and avg consultation time
+This application uses **MongoDB Atlas** — a free cloud-hosted MongoDB service. Follow these steps to create your own cluster and get a connection string.
 
+### Step 1: Create a MongoDB Atlas Account
+
+1. Go to [mongodb.com/cloud/atlas](https://www.mongodb.com/cloud/atlas)
+2. Click **"Try Free"** and sign up with your email, Google, or GitHub account
+3. Complete the onboarding wizard (you can skip most questions)
+
+### Step 2: Create a Free Cluster
+
+1. In the Atlas dashboard, click **"Build a Database"**
+2. Choose **M0 (Free Tier)** — this is free forever for development
+3. Select your preferred cloud provider (AWS, Google Cloud, or Azure) and region closest to you
+4. Click **"Create Cluster"** (this takes 1–3 minutes)
+
+### Step 3: Create a Database User
+
+1. In the left sidebar, click **"Database Access"** under Security
+2. Click **"Add New Database User"**
+3. Choose **"Password"** authentication method
+4. Enter a **username** (e.g., `kinestro`) and a **strong password**
+5. Under **Database User Privileges**, select **"Read and write to any database"**
+6. Click **"Add User"**
+
+> **Important**: If your password contains special characters like `@`, `:` , `/`, or `#`, you must URL-encode them in the connection string. For example, `@` becomes `%40`.
+
+### Step 4: Whitelist Your IP Address
+
+1. In the left sidebar, click **"Network Access"** under Security
+2. Click **"Add IP Address"**
+3. Click **"Allow Access from Anywhere"** (adds `0.0.0.0/0`) for development, or enter your specific IP
+4. Click **"Confirm"**
+
+> **Note**: For production, restrict IP access to only your server's IP address.
+
+### Step 5: Get Your Connection String
+
+1. Go back to **"Database"** in the left sidebar
+2. Click **"Connect"** on your cluster
+3. Choose **"Drivers"**
+4. Select **"Python"** and version **3.12 or later**
+5. Copy the connection string — it looks like:
+   ```
+   mongodb+srv://<username>:<password>@cluster0.xxxxx.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0
+   ```
+6. Replace `<username>` and `<password>` with your actual credentials
+7. URL-encode special characters in the password (e.g., `@` → `%40`)
+
+### Step 6: Configure Your `.env` File
+
+```bash
+cp .env.example .env
+```
+
+Paste your connection string into `.env`:
+```
+MONGO_URI=mongodb+srv://kinestro:YourPassword%40Here@cluster0.xxxxx.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0
+PORT=8000
+```
+
+### Step 7: Verify the Connection
+
+Start the backend:
+```bash
+cd backend
+.venv\Scripts\activate.bat  # Windows
+python main.py
+```
+
+You should see:
+```
+✅ MongoDB Atlas connected successfully.
+INFO:     Started server process [...]
+INFO:     Uvicorn running on http://0.0.0.0:8000
+```
+
+If you see a connection error, double-check:
+- Your password is URL-encoded correctly
+- Your IP address is whitelisted in Network Access
+- Your cluster is fully created (not still provisioning)
+
+---
+
+## How Real-Time Wait Times Work
+
+Kinestro automatically calculates estimated wait times using **live consultation data** — no manual input required:
+
+1. When a patient is called (`Call Next`), the timer starts
+2. When the next patient is called, the previous patient's actual consultation time is recorded
+3. The system computes a **rolling average** of all actual times from today's completed patients
+4. This real-time average is used to estimate wait times for everyone still in the queue
+5. If no patients have been served yet today, the system uses a **default estimate** (15 minutes) until real data becomes available
+
+The UI shows a **"Live"** badge when the average is based on actual patient data, and **"Default"** when using the initial estimate before any patients have been served.
 
 ## WebSocket Events
 

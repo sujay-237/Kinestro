@@ -42,16 +42,60 @@ async def increment_next_token():
         upsert=True
     )
 
-async def get_avg_consultation() -> int:
-    setting = await settings_collection.find_one({"key": "avg_consultation"})
-    return setting["value"] if setting else 15
+async def get_actual_avg_consultation() -> Optional[float]:
+    """Calculate rolling average of actual consultation times (in minutes)
+    from today's completed patients. Returns None if no data yet."""
+    today_start = datetime.combine(datetime.now().date(), datetime.min.time())
+    
+    pipeline = [
+        {
+            "$match": {
+                "status": "served",
+                "called_at": {"$exists": True, "$ne": None},
+                "served_at": {"$exists": True, "$ne": None},
+                "served_at": {"$gte": today_start}
+            }
+        },
+        {
+            "$group": {
+                "_id": None,
+                "avg_seconds": {
+                    "$avg": {
+                        "$subtract": [
+                            {"$toLong": "$served_at"},
+                            {"$toLong": "$called_at"}
+                        ]
+                    }
+                }
+            }
+        }
+    ]
+    
+    result = await patients_collection.aggregate(pipeline).to_list(length=1)
+    if result and result[0].get("avg_seconds"):
+        return round(result[0]["avg_seconds"] / 60000, 1)  # Convert ms to minutes
+    return None
 
-async def set_avg_consultation(minutes: int):
-    await settings_collection.update_one(
-        {"key": "avg_consultation"},
-        {"$set": {"value": minutes}},
-        upsert=True
-    )
+
+async def get_effective_avg_consultation() -> int:
+    """Return actual average from today's served patients, or hardcoded default."""
+    actual = await get_actual_avg_consultation()
+    if actual is not None:
+        return int(actual)
+    return 15  # Hardcoded default — no manual override
+
+
+async def update_actual_avg_in_stats():
+    """Recompute and store the actual average consultation time in daily stats."""
+    avg = await get_actual_avg_consultation()
+    if avg is not None:
+        await stats_collection.update_one(
+            {"date": today_str()},
+            {"$set": {"avg_actual_time": avg}},
+            upsert=True
+        )
+    return avg
+
 
 def determine_theme(active_count: int, total_wait: int) -> str:
     if total_wait > 45 or active_count > 10:
@@ -86,8 +130,11 @@ async def build_queue_state() -> QueueState:
     }).sort("issued_at", 1)
     on_hold = [Patient(**doc) async for doc in hold_cursor]
     
-    avg = await get_avg_consultation()
-    total_wait = len(patients) * avg
+    # Use real-time average if available, else hardcoded default
+    effective_avg = await get_effective_avg_consultation()
+    actual_avg = await get_actual_avg_consultation()
+    
+    total_wait = len(patients) * effective_avg
     theme = determine_theme(len(patients), total_wait)
     
     stats = await get_or_create_daily_stats()
@@ -98,12 +145,12 @@ async def build_queue_state() -> QueueState:
         on_hold=on_hold,
         currently_serving=currently_serving,
         next_token_number=next_token,
-        avg_consultation_minutes=avg,
+        avg_consultation_minutes=effective_avg,
         total_served_today=stats.total_served,
         theme=theme,
         total_wait_minutes=total_wait,
         hourly_counts=stats.hourly_counts,
-        avg_actual_time=stats.avg_actual_time
+        avg_actual_time=actual_avg
     )
 
 async def broadcast_state():
@@ -150,10 +197,12 @@ app.add_middleware(
 # ── Business Logic ────────────────────────────────────────────────────────
 
 async def _add_patient_logic(name: str, triage: str = "Standard"):
+    print(f"[DEBUG] _add_patient_logic called: name={name}, triage={triage}")
     if triage not in ("Standard", "Urgent", "Emergency"):
         raise ValueError("Invalid triage")
     
     token = await get_next_token()
+    print(f"[DEBUG] Next token: {token}")
     await increment_next_token()
     
     priority = {"Standard": 3, "Urgent": 2, "Emergency": 1}[triage]
@@ -168,12 +217,14 @@ async def _add_patient_logic(name: str, triage: str = "Standard"):
     )
     
     dump = patient.model_dump(by_alias=True)
+    print(f"[DEBUG] Patient dump before insert: {dump}")
     
     # Remove _id if None so MongoDB auto-generates it
     if dump.get("_id") is None:
         del dump["_id"]
     
-    await patients_collection.insert_one(dump)
+    result = await patients_collection.insert_one(dump)
+    print(f"[DEBUG] Inserted patient _id={result.inserted_id}")
     
     if triage == "Emergency":
         await manager.broadcast({
@@ -185,13 +236,35 @@ async def _add_patient_logic(name: str, triage: str = "Standard"):
     return patient.model_dump(mode="json", by_alias=True)
 
 async def _call_next_logic():
-    # Mark currently serving as served
+    now = datetime.now()
+    
+    # ── Track actual consultation times for patients being marked served ──
+    serving_cursor = patients_collection.find({"status": "serving"})
+    async for doc in serving_cursor:
+        called_at = doc.get("called_at")
+        if called_at:
+            actual_seconds = (now - called_at).total_seconds()
+            await patients_collection.update_one(
+                {"_id": doc["_id"]},
+                {
+                    "$set": {
+                        "status": "served",
+                        "served_at": now,
+                        "actual_consultation_seconds": actual_seconds
+                    }
+                }
+            )
+    
+    # Also mark any serving patients without called_at (edge case)
     await patients_collection.update_many(
-        {"status": "serving"},
-        {"$set": {"status": "served", "served_at": datetime.now()}}
+        {"status": "serving", "called_at": {"$exists": False}},
+        {"$set": {"status": "served", "served_at": now}}
     )
     
-    # Find next waiting patient
+    # Update the rolling average in daily stats
+    await update_actual_avg_in_stats()
+    
+    # ── Find and call next waiting patient ──
     cursor = patients_collection.find({
         "status": "waiting",
         "issued_at": {"$gte": datetime.combine(datetime.now().date(), datetime.min.time())}
@@ -202,14 +275,13 @@ async def _call_next_logic():
         next_patient = Patient(**doc)
     
     if next_patient:
-        # Use token as filter (more robust than _id conversion)
         await patients_collection.update_one(
             {"token": next_patient.token},
-            {"$set": {"status": "serving", "called_at": datetime.now()}}
+            {"$set": {"status": "serving", "called_at": now}}
         )
         
         # Update stats
-        hour = datetime.now().hour
+        hour = now.hour
         await stats_collection.update_one(
             {"date": today_str()},
             {
@@ -256,11 +328,6 @@ async def _reorder_logic(ordered_tokens: List[int]):
     await broadcast_state()
     return {"success": True}
 
-async def _update_avg_consultation_logic(minutes: int):
-    await set_avg_consultation(minutes)
-    await broadcast_state()
-    return {"success": True, "avg_consultation_minutes": minutes}
-
 # ── HTTP Routes ───────────────────────────────────────────────────────────
 
 @app.get("/api/queue")
@@ -290,10 +357,6 @@ async def restore_patient(token: int):
 async def reorder_queue(ordered_tokens: List[int]):
     return await _reorder_logic(ordered_tokens)
 
-@app.post("/api/stats/avg-consultation")
-async def update_avg_consultation(minutes: int):
-    return await _update_avg_consultation_logic(minutes)
-
 @app.get("/api/stats/today")
 async def get_today_stats():
     stats = await get_or_create_daily_stats()
@@ -318,6 +381,7 @@ async def websocket_endpoint(websocket: WebSocket):
             data = await websocket.receive_json()
             msg_type = data.get("type")
             payload = data.get("payload", {})
+            print(f"[DEBUG] WS received: type={msg_type}, payload={payload}")
             
             if msg_type == "subscribe":
                 manager.view_registry[websocket] = payload.get("view", "patient")
@@ -339,9 +403,6 @@ async def websocket_endpoint(websocket: WebSocket):
             
             elif msg_type == "call_next":
                 await _call_next_logic()
-            
-            elif msg_type == "set_avg_consultation":
-                await _update_avg_consultation_logic(payload.get("minutes", 15))
             
     except WebSocketDisconnect:
         manager.disconnect(websocket)

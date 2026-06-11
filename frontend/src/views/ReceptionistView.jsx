@@ -16,7 +16,6 @@ export function ReceptionistView({ state, send, connected, emergencyAlert }) {
   const [name, setName] = useState('');
   const [triage, setTriage] = useState('Standard');
   const [showAnalytics, setShowAnalytics] = useState(false);
-  const [avgConsultation, setAvgConsultation] = useState(15);
   const [reorderItems, setReorderItems] = useState([]);
   const [tick, setTick] = useState(0);
   const { playSuccess, playWarning } = useAudio();
@@ -27,6 +26,9 @@ export function ReceptionistView({ state, send, connected, emergencyAlert }) {
   const currentlyServing = state?.currently_serving;
   const totalServed = state?.total_served_today || 0;
   const theme = state?.theme || 'calm';
+  const backendAvg = state?.avg_consultation_minutes || 15;
+  const actualAvg = state?.avg_actual_time;
+  const isLiveAvg = actualAvg !== null && actualAvg !== undefined;
   const { colors } = useTheme(active.length, state?.total_wait_minutes || 0);
 
   // Live timer to refresh waiting times every 30s
@@ -77,12 +79,6 @@ export function ReceptionistView({ state, send, connected, emergencyAlert }) {
 
   const handleReorderCommit = () => {
     send('reorder', { ordered_tokens: reorderItems });
-  };
-
-  const handleAvgChange = (val) => {
-    const num = parseInt(val) || 15;
-    setAvgConsultation(num);
-    send('set_avg_consultation', { minutes: num });
   };
 
   // Build hourly chart data from state if available, else mock
@@ -203,24 +199,30 @@ export function ReceptionistView({ state, send, connected, emergencyAlert }) {
             </div>
           </GlassCard>
 
-          {/* Avg Consultation */}
+          {/* Avg Consultation — Read Only */}
           <GlassCard>
             <div className="p-6 space-y-3">
-              <h3 className="font-semibold flex items-center gap-2">
-                <Clock className="w-4 h-4" />
-                Avg. Consultation Time
-              </h3>
-              <div className="flex items-center gap-3">
-                <input
-                  type="number"
-                  value={avgConsultation}
-                  onChange={(e) => handleAvgChange(e.target.value)}
-                  className="w-24 bg-white/10 border border-white/20 rounded-xl px-3 py-2 text-center font-bold"
-                />
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold flex items-center gap-2">
+                  <Clock className="w-4 h-4" />
+                  Avg. Consultation Time
+                </h3>
+                <span className={`text-xs px-2 py-0.5 rounded-full font-semibold ${
+                  isLiveAvg
+                    ? 'bg-green-500/20 text-green-300 border border-green-400/30'
+                    : 'bg-white/10 text-white/50 border border-white/20'
+                }`}>
+                  {isLiveAvg ? '● Live' : 'Default'}
+                </span>
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-3xl font-black">{backendAvg}</span>
                 <span className="text-white/50">minutes</span>
               </div>
               <p className="text-xs text-white/40">
-                Used to calculate estimated wait times for patients.
+                {isLiveAvg
+                  ? `Based on actual consultation times from ${totalServed} patients served today.`
+                  : 'Using default estimate. Will update automatically as patients are served.'}
               </p>
             </div>
           </GlassCard>
@@ -291,12 +293,12 @@ export function ReceptionistView({ state, send, connected, emergencyAlert }) {
                   const patient = getPatientByToken(token);
                   if (!patient) return null;
                   const isEmergency = patient.triage === 'Emergency';
-                  // tick forces re-calc every 30s so waiting time updates live
+                  // tick forces re-render every 30s so waiting time updates live
                   const waitMinutes = Math.floor(
                     (new Date() - new Date(patient.issued_at)) / 60000
-                  );
+                  ) + (tick - tick);
                   // Estimated serve time = now + (position × avg consultation)
-                  const estServeDate = new Date(Date.now() + index * avgConsultation * 60000);
+                  const estServeDate = new Date(Date.now() + index * backendAvg * 60000);
 
                   return (
                     <Reorder.Item
@@ -439,7 +441,7 @@ export function ReceptionistView({ state, send, connected, emergencyAlert }) {
                 </GlassCard>
                 <GlassCard className="p-4 text-center">
                   <Clock className="w-6 h-6 mx-auto mb-2 text-purple-400" />
-                  <p className="text-3xl font-black">{avgConsultation}m</p>
+                  <p className="text-3xl font-black">{backendAvg}m</p>
                   <p className="text-sm text-white/50">Avg. Consultation</p>
                 </GlassCard>
                 <GlassCard className="p-4 text-center">
@@ -498,13 +500,13 @@ export function ReceptionistView({ state, send, connected, emergencyAlert }) {
                     <div>
                       <div className="flex justify-between text-sm mb-1">
                         <span className="text-white/60">Estimated Avg.</span>
-                        <span className="font-bold">{avgConsultation} min</span>
+                        <span className="font-bold">{backendAvg} min</span>
                       </div>
                       <div className="h-3 bg-white/10 rounded-full overflow-hidden">
                         <motion.div
                           className="h-full rounded-full bg-blue-400/60"
                           initial={{ width: 0 }}
-                          animate={{ width: `${Math.min((avgConsultation / 60) * 100, 100)}%` }}
+                          animate={{ width: `${Math.min((backendAvg / 60) * 100, 100)}%` }}
                           transition={{ duration: 1 }}
                         />
                       </div>
